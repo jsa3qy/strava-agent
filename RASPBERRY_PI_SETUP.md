@@ -67,7 +67,7 @@ pip install anthropic slack-bolt requests
 
 ```bash
 cd ~
-git clone https://github.com/jsa3qy/strava-agent.git
+git clone https://github.com/YOUR_USERNAME/strava-agent.git
 cd strava-agent
 ```
 
@@ -102,7 +102,7 @@ Save with `Ctrl+O`, exit with `Ctrl+X`.
 **Option A: Copy existing database from your Mac**
 ```bash
 # Run this on your Mac
-scp ~/Beta/strava-agent/db/activities.db pi@strava-pi.local:~/strava-agent/db/
+scp ~/strava-agent/db/activities.db pi@strava-pi.local:~/strava-agent/db/
 ```
 
 **Option B: Sync fresh on the Pi**
