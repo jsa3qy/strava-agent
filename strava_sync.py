@@ -7,6 +7,7 @@ Handles OAuth, incremental updates, and full syncs.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import time
@@ -14,6 +15,12 @@ import webbrowser
 from datetime import datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("strava-agent.sync")
 
 import requests
 
@@ -90,7 +97,7 @@ def init_db():
     """)
     conn.commit()
     conn.close()
-    print("Database initialized.")
+    logger.info("Database initialized.")
 
 
 class StravaAuth:
@@ -116,17 +123,17 @@ class StravaAuth:
 
             # Check if token is expired or about to expire (5 min buffer)
             if self.expires_at and time.time() < self.expires_at - 300:
-                print("Using cached access token.")
+                logger.info("Using cached access token.")
                 return self.access_token
 
             # Try to refresh
             if self.refresh_token:
-                print("Refreshing access token...")
+                logger.info("Refreshing access token...")
                 if self._refresh_token():
                     return self.access_token
 
         # Need full OAuth flow
-        print("Starting OAuth flow...")
+        logger.info("Starting OAuth flow...")
         self._oauth_flow()
         return self.access_token
 
@@ -158,8 +165,8 @@ class StravaAuth:
             f"scope=activity:read_all"
         )
 
-        print(f"Opening browser for authorization...")
-        print(f"If browser doesn't open, visit: {auth_url}")
+        logger.info("Opening browser for authorization...")
+        logger.info("If browser doesn't open, visit: %s", auth_url)
         webbrowser.open(auth_url)
 
         # Capture the auth code
@@ -202,8 +209,13 @@ class StravaAuth:
             def log_message(self, format, *args):
                 pass
 
-        server = HTTPServer(("localhost", 8000), CallbackHandler)
-        print("Waiting for authorization...")
+        try:
+            server = HTTPServer(("localhost", 8000), CallbackHandler)
+        except OSError as e:
+            raise RuntimeError(
+                f"Could not bind to port 8000 (is another process using it?): {e}"
+            ) from e
+        logger.info("Waiting for authorization...")
         server.handle_request()
 
         if not auth_code:
@@ -216,7 +228,8 @@ class StravaAuth:
         self.refresh_token = data["refresh_token"]
         self.expires_at = data["expires_at"]
 
-        with open(TOKENS_PATH, "w") as f:
+        fd = os.open(TOKENS_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(
                 {
                     "access_token": self.access_token,
@@ -225,7 +238,7 @@ class StravaAuth:
                 },
                 f,
             )
-        print("Tokens saved.")
+        logger.info("Tokens saved.")
 
 
 class StravaSync:
@@ -252,10 +265,18 @@ class StravaSync:
         if response.status_code == 200:
             return response.json()
         elif response.status_code == 429:
-            # Rate limited - wait and retry
-            print("Rate limited, waiting 60s...")
+            # Rate limited - wait and retry (max 3 attempts)
+            if not hasattr(self, '_rate_limit_retries'):
+                self._rate_limit_retries = 0
+            self._rate_limit_retries += 1
+            if self._rate_limit_retries > 3:
+                self._rate_limit_retries = 0
+                raise RuntimeError("Rate limited by Strava API after 3 retries")
+            logger.warning("Rate limited, waiting 60s (attempt %d/3)...", self._rate_limit_retries)
             time.sleep(60)
-            return self.fetch_activities(per_page, page, after)
+            result = self.fetch_activities(per_page, page, after)
+            self._rate_limit_retries = 0
+            return result
         else:
             raise Exception(f"API error {response.status_code}: {response.text}")
 
@@ -268,7 +289,7 @@ class StravaSync:
         if not force:
             cursor = conn.execute("SELECT id FROM activities")
             existing = {row[0] for row in cursor.fetchall()}
-            print(f"Found {len(existing)} existing activities in database.")
+            logger.info("Found %d existing activities in database.", len(existing))
 
         # Log sync start
         sync_id = conn.execute(
@@ -283,7 +304,7 @@ class StravaSync:
 
         try:
             while True:
-                print(f"Fetching page {page}...")
+                logger.info("Fetching page %d...", page)
                 activities = self.fetch_activities(per_page=100, page=page)
 
                 if not activities:
@@ -301,7 +322,7 @@ class StravaSync:
                         existing.add(activity["id"])
 
                 conn.commit()
-                print(f"  Processed {len(activities)} activities (added: {added}, updated: {updated})")
+                logger.info("Processed %d activities (added: %d, updated: %d)", len(activities), added, updated)
 
                 if len(activities) < 100:
                     break
@@ -318,7 +339,7 @@ class StravaSync:
             )
             conn.commit()
 
-            print(f"\nSync complete: {added} added, {updated} updated")
+            logger.info("Sync complete: %d added, %d updated", added, updated)
 
         except Exception as e:
             conn.execute(
@@ -401,7 +422,7 @@ def main():
     init_db()
 
     if args.init:
-        print("Database initialized. Run without --init to sync activities.")
+        logger.info("Database initialized. Run without --init to sync activities.")
         return
 
     auth = StravaAuth()

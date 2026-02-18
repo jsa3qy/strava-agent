@@ -17,5 +17,8 @@ env/
 .vscode/
 .idea/
 
+# Workspace
+.context/
+
 # OS
 .DS_Store

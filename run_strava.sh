@@ -1,4 +1,5 @@
 #!/bin/bash
+set -u
 # Self-healing wrapper for Strava Agent
 # Automatically restarts on crash with exponential backoff
 

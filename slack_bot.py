@@ -8,10 +8,17 @@ Uses Socket Mode for local development (no public URL needed).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
 from pathlib import Path
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("strava-agent.slack")
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
@@ -206,7 +213,7 @@ def handle_mention(event, say, client):
                 text=f"_{status}_",
             )
         except Exception:
-            pass  # Ignore update errors
+            logger.debug("Failed to update status message", exc_info=True)
 
     # Get or create agent for this channel
     agent = get_agent(channel)
@@ -236,10 +243,11 @@ def handle_mention(event, say, client):
         )
 
     except Exception as e:
+        logger.error("Error handling mention in channel %s: %s", channel, e, exc_info=True)
         client.chat_update(
             channel=channel,
             ts=initial["ts"],
-            text=f"Sorry, I encountered an error: {str(e)}",
+            text="Sorry, something went wrong. Please try again.",
         )
 
 
@@ -291,7 +299,7 @@ def handle_dm(event, say, client):
                 text=f"_{status}_",
             )
         except Exception:
-            pass
+            logger.debug("Failed to update status message", exc_info=True)
 
     agent = get_agent(channel)
 
@@ -315,20 +323,18 @@ def handle_dm(event, say, client):
             blocks=blocks,
         )
     except Exception as e:
+        logger.error("Error handling DM in channel %s: %s", channel, e, exc_info=True)
         client.chat_update(
             channel=channel,
             ts=initial["ts"],
-            text=f"Sorry, I encountered an error: {str(e)}",
+            text="Sorry, something went wrong. Please try again.",
         )
 
 
 def main():
     """Start the bot."""
-    print("Starting Strava Agent Slack Bot...")
-    print("The bot will respond to:")
-    print("  - @mentions in channels")
-    print("  - Direct messages")
-    print("\nPress Ctrl+C to stop.\n")
+    logger.info("Starting Strava Agent Slack Bot...")
+    logger.info("The bot will respond to @mentions in channels and direct messages")
 
     handler = SocketModeHandler(app, config["slack"]["app_token"])
     handler.start()

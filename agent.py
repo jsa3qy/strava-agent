@@ -8,16 +8,20 @@ Uses Claude to understand queries, write code, and execute against SQLite.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 from datetime import datetime
 from pathlib import Path
 
 import anthropic
+
+logger = logging.getLogger("strava-agent.agent")
 
 # Paths
 BASE_DIR = Path(__file__).parent
@@ -56,17 +60,16 @@ def get_system_prompt():
 
     # Add database stats
     try:
-        conn = sqlite3.connect(DB_PATH)
-        cursor = conn.execute("SELECT COUNT(*), MIN(start_date_local), MAX(start_date_local) FROM activities")
-        count, min_date, max_date = cursor.fetchone()
-        conn.close()
+        with sqlite3.connect(DB_PATH) as conn:
+            cursor = conn.execute("SELECT COUNT(*), MIN(start_date_local), MAX(start_date_local) FROM activities")
+            count, min_date, max_date = cursor.fetchone()
 
         if count:
             base_prompt += f"\n\n## Database Status\n\n"
             base_prompt += f"- Total activities: {count:,}\n"
             base_prompt += f"- Date range: {min_date[:10] if min_date else 'N/A'} to {max_date[:10] if max_date else 'N/A'}\n"
     except Exception:
-        pass
+        logger.warning("Could not load database stats", exc_info=True)
 
     return base_prompt
 
@@ -162,11 +165,13 @@ def execute_sql(query: str) -> dict:
         return {"error": "Only SELECT queries are allowed"}
 
     try:
-        conn = sqlite3.connect(DB_PATH)
+        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
-        cursor = conn.execute(query)
-        rows = cursor.fetchall()
-        conn.close()
+        try:
+            cursor = conn.execute(query)
+            rows = cursor.fetchall()
+        finally:
+            conn.close()
 
         # Convert to list of dicts
         results = [dict(row) for row in rows]
@@ -276,35 +281,34 @@ def create_module(name: str, description: str, code: str, functions: list[str]) 
 
         try:
             # Create branch
-            subprocess.run(["git", "checkout", "-b", branch_name], cwd=BASE_DIR, capture_output=True)
+            subprocess.run(["git", "checkout", "-b", branch_name], cwd=BASE_DIR, capture_output=True, check=True)
             # Add files
-            subprocess.run(["git", "add", str(filepath), str(REGISTRY_PATH)], cwd=BASE_DIR, capture_output=True)
+            subprocess.run(["git", "add", str(filepath), str(REGISTRY_PATH)], cwd=BASE_DIR, capture_output=True, check=True)
             # Commit
-            subprocess.run(["git", "commit", "-m", commit_msg], cwd=BASE_DIR, capture_output=True)
-            # Create PR
+            subprocess.run(["git", "commit", "-m", commit_msg], cwd=BASE_DIR, capture_output=True, check=True)
+            # Create PR (no auto-merge — requires human review)
             pr_result = subprocess.run(
                 ["gh", "pr", "create", "--title", commit_msg, "--body", f"Auto-generated module.\n\n{description}\n\nFunctions: {', '.join(functions)}"],
                 cwd=BASE_DIR,
                 capture_output=True,
                 text=True,
+                check=True,
             )
-            # Merge PR
-            if pr_result.returncode == 0:
-                subprocess.run(["gh", "pr", "merge", "--merge", "--delete-branch"], cwd=BASE_DIR, capture_output=True)
-            # Return to main
-            subprocess.run(["git", "checkout", "main"], cwd=BASE_DIR, capture_output=True)
+            # Return to previous branch
+            subprocess.run(["git", "checkout", "-"], cwd=BASE_DIR, capture_output=True)
 
             return {
                 "success": True,
-                "message": f"Module '{name}' created and merged via PR",
+                "message": f"Module '{name}' created. PR opened for review.",
                 "file": filename,
                 "functions": functions,
             }
-        except Exception as e:
-            # If git fails, still report the module was created
+        except subprocess.CalledProcessError as e:
+            # Return to previous branch on failure
+            subprocess.run(["git", "checkout", "-"], cwd=BASE_DIR, capture_output=True)
             return {
                 "success": True,
-                "message": f"Module '{name}' created (git/PR failed: {e})",
+                "message": f"Module '{name}' created locally (git/PR failed: {e})",
                 "file": filename,
                 "functions": functions,
             }
@@ -379,6 +383,9 @@ PRICING = {
 }
 
 
+MAX_HISTORY_MESSAGES = 40  # Keep last 20 exchanges (user + assistant pairs)
+
+
 class StravaAgent:
     """Agent that answers questions about Strava activities."""
 
@@ -388,6 +395,7 @@ class StravaAgent:
         self.model = "claude-sonnet-4-20250514"
         self.conversation_history = []
         self.last_usage = None  # Store usage from last ask()
+        self._lock = threading.Lock()
 
     def ask(self, question: str, on_update=None) -> str:
         """
@@ -400,6 +408,11 @@ class StravaAgent:
         Returns:
             The agent's answer
         """
+        with self._lock:
+            return self._ask(question, on_update)
+
+    def _ask(self, question: str, on_update=None) -> str:
+        """Internal ask implementation (must be called with lock held)."""
         # Add user message to history
         self.conversation_history.append({"role": "user", "content": question})
 
@@ -462,6 +475,10 @@ class StravaAgent:
 
                 # Update conversation history with final exchange
                 self.conversation_history.append({"role": "assistant", "content": final_text})
+
+                # Trim history to prevent unbounded growth
+                if len(self.conversation_history) > MAX_HISTORY_MESSAGES:
+                    self.conversation_history = self.conversation_history[-MAX_HISTORY_MESSAGES:]
 
                 return final_text
 
