@@ -209,7 +209,12 @@ class StravaAuth:
             def log_message(self, format, *args):
                 pass
 
-        server = HTTPServer(("localhost", 8000), CallbackHandler)
+        try:
+            server = HTTPServer(("localhost", 8000), CallbackHandler)
+        except OSError as e:
+            raise RuntimeError(
+                f"Could not bind to port 8000 (is another process using it?): {e}"
+            ) from e
         logger.info("Waiting for authorization...")
         server.handle_request()
 
@@ -223,7 +228,8 @@ class StravaAuth:
         self.refresh_token = data["refresh_token"]
         self.expires_at = data["expires_at"]
 
-        with open(TOKENS_PATH, "w") as f:
+        fd = os.open(TOKENS_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(
                 {
                     "access_token": self.access_token,
@@ -259,10 +265,18 @@ class StravaSync:
         if response.status_code == 200:
             return response.json()
         elif response.status_code == 429:
-            # Rate limited - wait and retry
-            logger.warning("Rate limited, waiting 60s...")
+            # Rate limited - wait and retry (max 3 attempts)
+            if not hasattr(self, '_rate_limit_retries'):
+                self._rate_limit_retries = 0
+            self._rate_limit_retries += 1
+            if self._rate_limit_retries > 3:
+                self._rate_limit_retries = 0
+                raise RuntimeError("Rate limited by Strava API after 3 retries")
+            logger.warning("Rate limited, waiting 60s (attempt %d/3)...", self._rate_limit_retries)
             time.sleep(60)
-            return self.fetch_activities(per_page, page, after)
+            result = self.fetch_activities(per_page, page, after)
+            self._rate_limit_retries = 0
+            return result
         else:
             raise Exception(f"API error {response.status_code}: {response.text}")
 

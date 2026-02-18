@@ -213,7 +213,7 @@ def handle_mention(event, say, client):
                 text=f"_{status}_",
             )
         except Exception:
-            pass  # Ignore update errors
+            logger.debug("Failed to update status message", exc_info=True)
 
     # Get or create agent for this channel
     agent = get_agent(channel)
@@ -243,10 +243,11 @@ def handle_mention(event, say, client):
         )
 
     except Exception as e:
+        logger.error("Error handling mention in channel %s: %s", channel, e, exc_info=True)
         client.chat_update(
             channel=channel,
             ts=initial["ts"],
-            text=f"Sorry, I encountered an error: {str(e)}",
+            text="Sorry, something went wrong. Please try again.",
         )
 
 
@@ -298,7 +299,7 @@ def handle_dm(event, say, client):
                 text=f"_{status}_",
             )
         except Exception:
-            pass
+            logger.debug("Failed to update status message", exc_info=True)
 
     agent = get_agent(channel)
 
@@ -322,10 +323,11 @@ def handle_dm(event, say, client):
             blocks=blocks,
         )
     except Exception as e:
+        logger.error("Error handling DM in channel %s: %s", channel, e, exc_info=True)
         client.chat_update(
             channel=channel,
             ts=initial["ts"],
-            text=f"Sorry, I encountered an error: {str(e)}",
+            text="Sorry, something went wrong. Please try again.",
         )
 
 
