@@ -377,9 +377,9 @@ def handle_tool_call(tool_name: str, tool_input: dict) -> str:
     return json.dumps(result, indent=2, default=str)
 
 
-# Pricing per million tokens (as of 2025)
+# Pricing per million tokens
 PRICING = {
-    "claude-sonnet-4-20250514": {"input": 3.00, "output": 15.00},
+    "claude-sonnet-5": {"input": 3.00, "output": 15.00},
 }
 
 
@@ -392,7 +392,7 @@ class StravaAgent:
     def __init__(self):
         config = load_config()
         self.client = anthropic.Anthropic(api_key=config["anthropic"]["api_key"])
-        self.model = "claude-sonnet-4-20250514"
+        self.model = "claude-sonnet-5"
         self.conversation_history = []
         self.last_usage = None  # Store usage from last ask()
         self._lock = threading.Lock()
